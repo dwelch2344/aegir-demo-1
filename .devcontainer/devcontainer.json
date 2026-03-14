@@ -1,0 +1,43 @@
+{
+  "name": "demo1-devcontainer",
+  "dockerComposeFile": "./docker-compose.yml",
+  "service": "demo1-dev",
+  "workspaceFolder": "/workspace",
+  "shutdownAction": "stopCompose",
+  "overrideCommand": true,
+  "remoteUser": "node",
+  "updateRemoteUserUID": true,
+  "mounts": [
+    "source=../,target=//workspace,type=bind",
+    "source=${localEnv:HOME}/.devcontainers/mount/demo1/secrets,target=/home/node/.secrets,type=bind",
+    "source=${localEnv:HOME}/.devcontainers/mount/demo1/claude,target=/home/node/.claude,type=bind",
+    "source=${localEnv:HOME}/.ssh,target=/home/node/.ssh,type=bind",
+    "source=${localEnv:HOME}/.git,target=/home/node/.git,type=bind"
+  ],
+  "forwardPorts": [
+    7356
+  ],
+  "containerEnv": {
+    "POD_NAME": "local",
+    "LANE": "local"
+  },
+  "runArgs": [
+    "--cap-add=NET_ADMIN",
+    "--cap-add=NET_RAW"
+  ],
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash",
+        "remote.autoForwardPorts": true,
+        "remote.autoForwardPortsSource": "process"
+      },
+      "extensions": [
+        "biomejs.biome",
+        "anthropic.claude-code",
+        "apollographql.vscode-apollo",
+        "Vue.volar"
+      ]
+    }
+  }
+}

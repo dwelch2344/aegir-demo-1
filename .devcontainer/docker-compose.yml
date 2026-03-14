@@ -1,0 +1,292 @@
+name: demo1
+
+services:
+  demo1-dev:
+    container_name: demo1-dev
+    stdin_open: true
+    tty: true
+    build:
+      context: "../"
+      dockerfile: ".devcontainer/Dockerfile.devcontainer"
+    environment:
+      SHELL: /bin/bash
+      WORKDIR: /workspace
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: minioadmin
+      S3_SECRET_KEY: minioadmin
+      S3_BUCKET: demo1-docs
+      CONDUCTOR_URL: http://conductor:8080/api
+      DATABASE_URL: postgresql://demo1:demo1_dev@postgres:5432/demo1
+      KAFKA_BROKERS: redpanda:29092
+      SCHEMA_REGISTRY_URL: http://redpanda:8083
+      SMTP_HOST: mailhog
+      SMTP_PORT: "1025"
+      SMTP_SECURE: "false"
+      NUXT_OIDC_PROVIDERS_OIDC_CLIENT_ID: demo1-app
+      NUXT_OIDC_PROVIDERS_OIDC_CLIENT_SECRET: "demo1-local-dev-oidc-secret"
+      NUXT_OIDC_PROVIDERS_OIDC_AUTHORIZATION_URL: http://localhost:7356/infra/idp/realms/global/protocol/openid-connect/auth
+      NUXT_OIDC_PROVIDERS_OIDC_TOKEN_URL: http://keycloak:8080/infra/idp/realms/global/protocol/openid-connect/token
+      NUXT_OIDC_PROVIDERS_OIDC_USERINFO_URL: http://keycloak:8080/infra/idp/realms/global/protocol/openid-connect/userinfo
+      NUXT_OIDC_PROVIDERS_OIDC_LOGOUT_URL: http://localhost:7356/infra/idp/realms/global/protocol/openid-connect/logout
+      NUXT_OIDC_PROVIDERS_OIDC_REDIRECT_URI: http://localhost:7356/app/auth/oidc/callback
+      NUXT_OIDC_PROVIDERS_OIDC_OPENID_CONFIGURATION: http://keycloak:8080/infra/idp/realms/global/.well-known/openid-configuration
+      KEYCLOAK_ADMIN_API_CLIENT_ID: demo1-admin-api
+      KEYCLOAK_ADMIN_API_CLIENT_SECRET: "demo1-local-dev-admin-api-secret"
+      KEYCLOAK_ADMIN_API_URL: http://keycloak:8080/infra/idp
+      IAM_URL: http://localhost:4001/graphql
+    volumes:
+      - ..:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  traefik:
+    image: traefik:v3.3
+    container_name: demo1-traefik
+    restart: unless-stopped
+    ports:
+      - "7356:80"
+    volumes:
+      - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+    depends_on:
+      - demo1-dev
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: demo1-postgres
+    restart: unless-stopped
+    command: postgres -c wal_level=logical -c max_replication_slots=4 -c max_wal_senders=4
+    environment:
+      POSTGRES_USER: demo1
+      POSTGRES_PASSWORD: demo1_dev
+      POSTGRES_DB: demo1
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+      - ./postgres/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql:ro
+      - ./postgres/01-enable-replication.sh:/docker-entrypoint-initdb.d/02-enable-replication.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demo1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: demo1-redis
+    restart: unless-stopped
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    volumes:
+      - ./data/s3:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.5
+    command:
+      - start-dev
+      - --http-relative-path=/infra/idp
+      - --features=preview,admin-fine-grained-authz,token-exchange,impersonation
+      - --hostname-strict=false
+      - --health-enabled=true
+      - --http-management-health-enabled=false
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: keycloak_dev
+      KC_HTTP_ENABLED: "true"
+      KC_HOSTNAME_STRICT: "false"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_PROXY: edge
+      KC_MAIL_HOST: mailhog
+      KC_MAIL_PORT: 1025
+      KC_MAIL_FROM: "noreply@demo1.local"
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./data/keycloak:/opt/keycloak/data
+    healthcheck:
+      test: ["CMD-SHELL", "{ printf 'HEAD /infra/idp/health/ready HTTP/1.0\\r\\n\\r\\n' >&0; grep 'HTTP/1.0 200'; } 0<>/dev/tcp/localhost/8080"]
+      interval: 10s
+      timeout: 20s
+      retries: 5
+
+  mailhog:
+    image: mailhog/mailhog:latest
+    restart: unless-stopped
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:latest
+    restart: unless-stopped
+    command:
+      - redpanda start
+      - --overprovisioned
+      - --smp 1
+      - --memory 1G
+      - --reserve-memory 0M
+      - --node-id 0
+      - --check=false
+      - --kafka-addr PLAINTEXT://0.0.0.0:29092,OUTSIDE://0.0.0.0:9092
+      - --advertise-kafka-addr PLAINTEXT://redpanda:29092,OUTSIDE://localhost:9092
+      - --pandaproxy-addr 0.0.0.0:8082
+      - --advertise-pandaproxy-addr redpanda:8082
+      - --schema-registry-addr 0.0.0.0:8083
+      - --mode dev-container
+    volumes:
+      - ./data/redpanda:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health --api-urls localhost:9644 | grep -q 'Healthy:.*true'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redpanda-console:
+    image: docker.redpanda.com/redpandadata/console:latest
+    restart: unless-stopped
+    entrypoint: /bin/sh
+    command: -c 'echo "$$CONSOLE_CONFIG_FILE" > /tmp/config.yml && /app/console'
+    environment:
+      CONFIG_FILEPATH: /tmp/config.yml
+      CONSOLE_CONFIG_FILE: |
+        kafka:
+          brokers: ["redpanda:29092"]
+        schemaRegistry:
+          enabled: true
+          urls: ["http://redpanda:8083"]
+        server:
+          basePath: /infra/redpanda
+          setBasePathFromXForwardedPrefix: false
+          stripPrefix: true
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  conductor:
+    build:
+      context: ./conductor
+    image: demo1-conductor:local
+    restart: unless-stopped
+    environment:
+      CONFIG_PROP: /app/config/config.properties
+    volumes:
+      - ./conductor/config.properties:/app/config/config.properties:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  conductor-ui:
+    build:
+      context: ./conductor-ui
+    image: demo1-conductor-ui:local
+    restart: unless-stopped
+    depends_on:
+      - conductor
+
+  debezium-connect:
+    image: debezium/connect:2.5
+    restart: unless-stopped
+    environment:
+      BOOTSTRAP_SERVERS: redpanda:29092
+      GROUP_ID: 1
+      CONFIG_STORAGE_TOPIC: _debezium_connect_configs
+      OFFSET_STORAGE_TOPIC: _debezium_connect_offsets
+      STATUS_STORAGE_TOPIC: _debezium_connect_statuses
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8083/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  tempo:
+    image: grafana/tempo:2.7.2
+    restart: unless-stopped
+    volumes:
+      - ./tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - ./data/tempo:/var/tempo
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+
+  prometheus:
+    image: prom/prometheus:latest
+    restart: unless-stopped
+    entrypoint:
+      - sh
+      - -c
+      - |
+        cat <<'EOF' > /etc/prometheus/prometheus.yml
+        global:
+          scrape_interval: 5s
+        scrape_configs:
+          - job_name: "conductor"
+            metrics_path: "/actuator/prometheus"
+            static_configs:
+              - targets: ["conductor:8080"]
+        EOF
+        exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml
+
+  loki:
+    image: grafana/loki:latest
+    restart: unless-stopped
+    command: -config.file=/etc/loki/local-config.yaml
+
+  promtail:
+    image: grafana/promtail:latest
+    restart: unless-stopped
+    volumes:
+      - ./promtail/config.yml:/etc/promtail/config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: -config.file=/etc/promtail/config.yml
+    depends_on:
+      - loki
+
+  grafana:
+    image: grafana/grafana:latest
+    restart: unless-stopped
+    environment:
+      GF_SERVER_ROOT_URL: http://localhost:7356/infra/grafana
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    volumes:
+      - ./grafana/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+      - ./grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ./data/grafana:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - loki
+      - tempo
+
