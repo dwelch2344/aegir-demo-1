@@ -64,6 +64,9 @@ catalog_refs:
   - id: harness.devcontainer
     version: 0.1.0
     applied_at: 2026-03-14T03:49:55.323Z
+  - id: harness.devcontainer
+    version: 0.1.0
+    applied_at: 2026-03-14T04:03:55.856Z
 capabilities:
   - monorepo.workspace
   - build.typescript
