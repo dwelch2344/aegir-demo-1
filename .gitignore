@@ -7,3 +7,6 @@ dist/
 !.env.example
 .DS_Store
 coverage/
+
+# Devcontainer persistent data
+.devcontainer/data/
